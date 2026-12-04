@@ -270,41 +270,77 @@ pub fn open_stream(players: Vec<Player>) -> Result<cpal::Stream, String> {
     let device = host
         .default_output_device()
         .ok_or_else(|| "no audio output device found".to_string())?;
-    let cfg = device
-        .supported_output_configs()
-        .map_err(|e| e.to_string())?
-        .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
-        .map(|c| c.with_max_sample_rate().config())
-        .next()
-        .ok_or_else(|| "no F32 output config".to_string())?;
+
+    let default_cfg = device
+        .default_output_config()
+        .map_err(|e| format!("default_output_config failed: {e}"))?;
+
+    let sample_format = default_cfg.sample_format();
+    let cfg: cpal::StreamConfig = default_cfg.into();
     let rate = cfg.sample_rate.0 as f64;
     let channels = cfg.channels as usize;
 
     let err_fn = |err| eprintln!("audio stream error: {err}");
-    let pls: Vec<Player> = players;
 
-    let stream = device
-        .build_output_stream(
+    let stream = match sample_format {
+        cpal::SampleFormat::F32 => device.build_output_stream(
             &cfg,
-            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                let mut mono = vec![0.0f32; data.len() / channels.max(1)];
-                for p in &pls {
-                    p.fill_into(&mut mono, rate);
-                }
-                // soft clip guard (LCWO mixes players in the browser too)
-                for m in mono.iter_mut() {
-                    *m = m.clamp(-1.0, 1.0);
-                }
-                for (i, frame) in data.chunks_mut(channels.max(1)).enumerate() {
-                    for s in frame.iter_mut() {
-                        *s = mono[i];
-                    }
-                }
+            move |data: &mut [f32], _| write_samples(data, channels, rate, &players, |s| s),
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_output_stream(
+            &cfg,
+            move |data: &mut [i16], _| {
+                write_samples(data, channels, rate, &players, |s| {
+                    (s * i16::MAX as f32) as i16
+                })
             },
             err_fn,
             None,
-        )
-        .map_err(|e| e.to_string())?;
-    stream.play().map_err(|e| e.to_string())?;
+        ),
+        cpal::SampleFormat::U16 => device.build_output_stream(
+            &cfg,
+            move |data: &mut [u16], _| {
+                write_samples(data, channels, rate, &players, |s| {
+                    ((s * 0.5 + 0.5) * u16::MAX as f32) as u16
+                })
+            },
+            err_fn,
+            None,
+        ),
+        other => return Err(format!("unsupported sample format: {other:?}")),
+    }
+    .map_err(|e| format!("build_output_stream failed: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("stream.play failed: {e}"))?;
     Ok(stream)
+}
+
+fn write_samples<T: Copy, F>(
+    data: &mut [T],
+    channels: usize,
+    rate: f64,
+    players: &[Player],
+    convert: F,
+) where
+    F: Fn(f32) -> T,
+{
+    let ch = channels.max(1);
+    let frames = data.len() / ch;
+    let mut mono = vec![0.0f32; frames];
+    for p in players {
+        p.fill_into(&mut mono, rate);
+    }
+    for m in mono.iter_mut() {
+        *m = m.clamp(-1.0, 1.0);
+    }
+    for (i, frame) in data.chunks_mut(ch).enumerate() {
+        let val = convert(mono[i]);
+        for s in frame.iter_mut() {
+            *s = val;
+        }
+    }
 }
