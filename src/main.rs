@@ -165,20 +165,13 @@ impl App {
         cc.egui_ctx.set_style(style);
         // audio: one stream, three players (pa[1], pa[2], pa[3]); engines
         // adopt the real device sample rate on the first callback
-        let (players, stream, audio_error) = match audio::open_stream(vec![
+        let init_players = vec![
             Player::new(48000.0),
             Player::new(48000.0),
             Player::new(48000.0),
-        ]) {
-            Ok(s) => (
-                vec![
-                    Player::new(48000.0),
-                    Player::new(48000.0),
-                    Player::new(48000.0),
-                ],
-                Some(s),
-                None,
-            ),
+        ];
+        let (players, stream, audio_error) = match audio::open_stream(init_players.clone()) {
+            Ok(s) => (init_players, Some(s), None),
             Err(e) => (vec![], None, Some(e)),
         };
         for p in &players {
